@@ -1,50 +1,119 @@
-#!/usr/bin/env python
-# -What-------------------------------------------------------------------------
-# This script creates a request to the AWS Security Token Service API
-# with the action "GetCallerIdentity" and then signs the request using the
-# AWS credentials. It was modified from the python 2.x example published by
-# J. Thompson, the author of the Vault IAM auth method, at the vault support
-# mailing list. https://groups.google.com/forum/#!topic/vault-tool/Mfi3O-lW60I
-# -Why--------------------------------------------------------------------------
-# We are using python here instead of bash to take advantage of the boto3 library
-# which facilitates this work by an order of magnitude
-# -What-for---------------------------------------------------------------------
-# This is useful for authenticating to Vault, because a client can use
-# this script to generate this request and this request is sent with the
-# login attempt to the Vault server. Vault then executes this request and gets
-# the response from GetCallerIdentity, which tells who is trying to authenticate
-# ------------------------------------------------------------------------------
+#!/usr/bin/env python3
+# Signs an STS GetCallerIdentity request for Vault's AWS IAM auth method, using
+# only the standard library, and prints it as the JSON Vault's login expects.
+#
+# It needs no pip install. sign-request-botocore.py does the same with
+# botocore, which the hook had to download from PyPI on every new agent, so a
+# PyPI outage failed the job before it ran (PLAT-16482). The AWS CLI on the
+# agent resolves the credentials, through the same provider chain botocore
+# uses: environment, shared config, then the instance role.
+#
+# The request matches what sign-request-botocore.py builds with botocore
+# 1.33.13, byte for byte apart from User-Agent, which isn't signed: the global
+# endpoint, the us-east-1 scope and the same signed headers.
+#
+# The hook falls back to the botocore signer whenever this exits non-zero. A
+# missing or too-old AWS CLI, or one that finds no credentials, gets a one-line
+# message here; anything else fails with a traceback.
 
-import botocore.session
-from botocore.awsrequest import create_request_object
-import json
 import base64
+import datetime
+import hashlib
+import hmac
+import json
+import subprocess
 import sys
 
-def headers_to_go_style(headers):
-    retval = {}
-    for k, v in headers.items():
-        if type(v) is bytes:
-            retval[k] = [v.decode('utf-8')]
-    return retval
+HOST = "sts.amazonaws.com"
+URL = "https://%s/" % HOST
+REGION = "us-east-1"
+SERVICE = "sts"
+BODY = "Action=GetCallerIdentity&Version=2011-06-15"
+CONTENT_TYPE = "application/x-www-form-urlencoded; charset=utf-8"
+USER_AGENT = "vault-secrets-buildkite-plugin"
 
-def generate_vault_request(awsIamServerId):
-    session = botocore.session.get_session()
-    client = session.create_client('sts')
-    endpoint = client._endpoint
-    operation_model = client._service_model.operation_model('GetCallerIdentity')
-    request_dict = client._convert_to_request_dict({}, operation_model,endpoint_url="https://sts.amazonaws.com")
 
-    request_dict['headers']['X-Vault-AWS-IAM-Server-ID'] = awsIamServerId
-    request = endpoint.create_request(request_dict, operation_model)
+def _hmac(key, msg):
+    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sign(server_id, access_key, secret_key, session_token, now):
+    """Return the signed request's headers, Vault's AWS login form (Go-style:
+    name -> [value]). Host is signed but not returned: Vault sets it from the
+    URL, as it does for botocore's request."""
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+
+    headers = {
+        "Content-Type": CONTENT_TYPE,
+        "X-Amz-Date": amz_date,
+        "X-Vault-AWS-IAM-Server-ID": server_id,
+    }
+    if session_token:
+        headers["X-Amz-Security-Token"] = session_token
+
+    signed = {name.lower(): " ".join(value.split()) for name, value in headers.items()}
+    signed["host"] = HOST
+    names = sorted(signed)
+    signed_headers = ";".join(names)
+    canonical_request = "\n".join([
+        "POST",
+        "/",
+        "",
+        "".join("%s:%s\n" % (name, signed[name]) for name in names),
+        signed_headers,
+        _sha256(BODY),
+    ])
+
+    scope_parts = [date_stamp, REGION, SERVICE, "aws4_request"]
+    scope = "/".join(scope_parts)
+    string_to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, _sha256(canonical_request)])
+    key = ("AWS4" + secret_key).encode("utf-8")
+    for part in scope_parts:
+        key = _hmac(key, part)
+    signature = _hmac(key, string_to_sign).hex()
+
+    headers["Authorization"] = "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s" % (
+        access_key, scope, signed_headers, signature)
+    headers["User-Agent"] = USER_AGENT
+    return {name: [value] for name, value in headers.items()}
+
+
+def vault_login_fields(server_id, access_key, secret_key, session_token, now):
+    def b64(text):
+        return base64.b64encode(text.encode("utf-8")).decode("utf-8")
+
+    headers = sign(server_id, access_key, secret_key, session_token, now)
     return {
-        'iam_http_request_method': request.method,
-        'iam_request_url':         base64.b64encode(request.url.encode("utf-8")).decode("utf-8"),
-        'iam_request_body':        base64.b64encode(request.body.encode("utf-8")).decode("utf-8"),
-        'iam_request_headers':     base64.b64encode(json.dumps(headers_to_go_style(dict(request.headers))).encode("utf-8")).decode("utf-8"), # It's a CaseInsensitiveDict, which is not JSON-serializable
+        "iam_http_request_method": "POST",
+        "iam_request_url": b64(URL),
+        "iam_request_body": b64(BODY),
+        "iam_request_headers": b64(json.dumps(headers)),
     }
 
 
+def aws_cli_credentials():
+    """The credentials the AWS CLI resolves, as (access key, secret key, session
+    token or None). `export-credentials` is AWS CLI v2.9+. Auto-prompt, if an
+    agent's config turns it on, would fail it without a terminal."""
+    output = subprocess.run(
+        ["aws", "configure", "export-credentials", "--format", "process", "--no-cli-auto-prompt"],
+        stdout=subprocess.PIPE,
+        check=True,
+    ).stdout
+    creds = json.loads(output)
+    return creds["AccessKeyId"], creds["SecretAccessKey"], creds.get("SessionToken")
+
+
 if __name__ == "__main__":
-    awsIamServerId = sys.argv[1]
-    print(json.dumps(generate_vault_request(awsIamServerId)))
+    try:
+        access_key, secret_key, session_token = aws_cli_credentials()
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as e:
+        print("sign-request.py: no credentials from the AWS CLI (%s)" % type(e).__name__, file=sys.stderr)
+        sys.exit(1)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    print(json.dumps(vault_login_fields(sys.argv[1], access_key, secret_key, session_token, now)))
