@@ -15,7 +15,13 @@ import tempfile
 import unittest
 
 PLUGIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+BASH = shutil.which("bash")
 JQ = shutil.which("jq")
+# The only real tools the hook's login may run, linked into the stub dir so
+# PATH holds nothing else: an unusable stub fails the test, it can't fall
+# through to a real curl or pip3. flock is optional, as in the hook.
+REAL_TOOLS = {"python3": sys.executable, "jq": JQ}
+REAL_TOOLS.update((name, shutil.which(name)) for name in ("cat", "sed", "touch", "flock"))
 
 STUBS = {
     "aws": """#!/bin/bash
@@ -33,8 +39,6 @@ echo '{"auth": {"client_token": "s.from-vault"}}'
     "pip3": """#!/bin/bash
 echo "$*" >> "$STUB_LOG.pip3"
 """,
-    "python3": '#!/bin/bash\nexec "%s" "$@"\n' % sys.executable,
-    "jq": '#!/bin/bash\nexec "%s" "$@"\n' % JQ,
     "sign-request-botocore.py": """import json
 print(json.dumps({"iam_request_url": "botocore", "iam_request_body": "botocore", "iam_request_headers": "botocore"}))
 """,
@@ -53,6 +57,9 @@ class VaultAuthAws(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(body)
             os.chmod(path, stat.S_IRWXU)
+        for name, target in REAL_TOOLS.items():
+            if target:
+                os.symlink(target, os.path.join(self.stubs, name))
 
     def run_auth(self, aws_stub=""):
         """Run vault_auth_aws with the real lib/sign-request.py and the stub
@@ -61,9 +68,9 @@ class VaultAuthAws(unittest.TestCase):
         script = ('set -euo pipefail; basedir="$1"; . "$basedir/lib/shared.sh"; '
                   'SIGN_REQUEST_BOTOCORE_FILE_PATH="$2"; vault_auth_aws; echo "$VAULT_TOKEN"')
         return subprocess.run(
-            ["bash", "-c", script, "bash", PLUGIN, os.path.join(self.stubs, "sign-request-botocore.py")],
+            [BASH, "-c", script, "bash", PLUGIN, os.path.join(self.stubs, "sign-request-botocore.py")],
             env={
-                "PATH": self.stubs + ":/usr/bin:/bin",
+                "PATH": self.stubs,
                 "HOME": self.dir,
                 "STUB_LOG": self.log,
                 "AWS_STUB": aws_stub,
