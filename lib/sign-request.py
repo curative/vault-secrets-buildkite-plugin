@@ -98,9 +98,10 @@ def vault_login_fields(server_id, access_key, secret_key, session_token, now):
 
 def aws_cli_credentials():
     """The credentials the AWS CLI resolves, as (access key, secret key, session
-    token or None). `export-credentials` is AWS CLI v2.9+."""
+    token or None). `export-credentials` is AWS CLI v2.9+. Auto-prompt, if an
+    agent's config turns it on, would fail it without a terminal."""
     output = subprocess.run(
-        ["aws", "configure", "export-credentials", "--format", "process"],
+        ["aws", "configure", "export-credentials", "--format", "process", "--no-cli-auto-prompt"],
         stdout=subprocess.PIPE,
         check=True,
     ).stdout
