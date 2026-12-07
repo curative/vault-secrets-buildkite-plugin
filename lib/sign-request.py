@@ -12,8 +12,9 @@
 # 1.33.13, byte for byte apart from User-Agent, which isn't signed: the global
 # endpoint, the us-east-1 scope and the same signed headers.
 #
-# Exits non-zero, printing nothing on stdout, when it can't get credentials, so
-# the hook can fall back to the botocore signer.
+# The hook falls back to the botocore signer whenever this exits non-zero. A
+# missing or too-old AWS CLI, or one that finds no credentials, gets a one-line
+# message here; anything else fails with a traceback.
 
 import base64
 import datetime
@@ -23,8 +24,8 @@ import json
 import subprocess
 import sys
 
-URL = "https://sts.amazonaws.com/"
 HOST = "sts.amazonaws.com"
+URL = "https://%s/" % HOST
 REGION = "us-east-1"
 SERVICE = "sts"
 BODY = "Action=GetCallerIdentity&Version=2011-06-15"
@@ -55,7 +56,7 @@ def sign(server_id, access_key, secret_key, session_token, now):
     if session_token:
         headers["X-Amz-Security-Token"] = session_token
 
-    signed = dict((name.lower(), " ".join(value.split())) for name, value in headers.items())
+    signed = {name.lower(): " ".join(value.split()) for name, value in headers.items()}
     signed["host"] = HOST
     names = sorted(signed)
     signed_headers = ";".join(names)
@@ -68,17 +69,18 @@ def sign(server_id, access_key, secret_key, session_token, now):
         _sha256(BODY),
     ])
 
-    scope = "/".join([date_stamp, REGION, SERVICE, "aws4_request"])
+    scope_parts = [date_stamp, REGION, SERVICE, "aws4_request"]
+    scope = "/".join(scope_parts)
     string_to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, _sha256(canonical_request)])
-    key = _hmac(("AWS4" + secret_key).encode("utf-8"), date_stamp)
-    for part in (REGION, SERVICE, "aws4_request"):
+    key = ("AWS4" + secret_key).encode("utf-8")
+    for part in scope_parts:
         key = _hmac(key, part)
-    signature = hmac.new(key, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+    signature = _hmac(key, string_to_sign).hex()
 
     headers["Authorization"] = "AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s" % (
         access_key, scope, signed_headers, signature)
     headers["User-Agent"] = USER_AGENT
-    return dict((name, [value]) for name, value in headers.items())
+    return {name: [value] for name, value in headers.items()}
 
 
 def vault_login_fields(server_id, access_key, secret_key, session_token, now):

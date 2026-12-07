@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
 
-# SIGN_REQUEST_FILE_URL="https://raw.githubusercontent.com/hashicorp/terraform-aws-vault/master/examples/vault-consul-ami/auth/sign-request.py"
 SIGN_REQUEST_FILE_PATH="$basedir/lib/sign-request.py"
 SIGN_REQUEST_BOTOCORE_FILE_PATH="$basedir/lib/sign-request-botocore.py"
-# function download_request_signer_script() {
-#   if [ ! -f "${SIGN_REQUEST_FILE_PATH}" ]; then
-#     echo "--- downloading sign_requests.py from ${SIGN_REQUEST_FILE_URL}"
-#     curl -sL -o $SIGN_REQUEST_FILE_PATH $SIGN_REQUEST_FILE_URL
-#   fi
-# }
 
 # Agents on one host share $HOME, so they share pip's user site-packages
 # (~/.local). Two jobs installing into it at once delete each other's files
@@ -31,7 +24,6 @@ function install_boto3() {
 
 function vault_auth_aws() {
   # parse auth data
-  # download_request_signer_script
   auth_url="${VAULT_ADDR}/v1/auth"
   if [ -n "${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_PATH:-"aws"}" ]; then
     auth_url="${auth_url}/${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_PATH:-"aws"}/login"
@@ -40,8 +32,8 @@ function vault_auth_aws() {
     VAULT_IAM_SERVER_HEADER=$(echo ${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_HEADER:-${VAULT_ADDR}} | sed 's/.*:\/\///' | sed 's/:.*//' | sed 's/\/.*//')
   fi
   # Sign with the standard library and the AWS CLI's credentials, so the login
-  # needs nothing from PyPI. Only when that can't get credentials (no AWS CLI v2,
-  # say) install boto3 and sign with botocore, as this hook always used to.
+  # needs nothing from PyPI. If that fails for any reason (no AWS CLI v2, say),
+  # install boto3 and sign with botocore, as this hook always used to.
   if ! signed_request=$(python3 "${SIGN_REQUEST_FILE_PATH}" "${VAULT_IAM_SERVER_HEADER}"); then
     echo "~~~ :warning: Signing the Vault login with the AWS CLI's credentials failed; installing boto3 from PyPI to sign with botocore" >&2
     install_boto3
