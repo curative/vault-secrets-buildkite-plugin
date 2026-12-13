@@ -147,6 +147,16 @@ run_hook() {
     } > "${work}/hook.log" 2>&1
     echo "MY_SECRET=${MY_SECRET:-}"
     echo "MY_DASH_SECRET=${MY_DASH_SECRET:-}"
+    if [ -z "${VAULT_TOKEN+x}" ]; then
+      echo "VAULT_TOKEN_AFTER=unset"
+    elif [[ "$(declare -p VAULT_TOKEN)" == "declare -x "* ]]; then
+      echo "VAULT_TOKEN_AFTER=exported:${VAULT_TOKEN}"
+    else
+      echo "VAULT_TOKEN_AFTER=unexported"
+    fi
+    for var in "${!_vault_secrets@}"; do
+      echo "LEFTOVER=${var}"
+    done
     case "${flags_after}" in
       *x*) echo "XTRACE_AFTER=on" ;;
       *) echo "XTRACE_AFTER=off" ;;
@@ -202,6 +212,19 @@ for token_source in plugin-option environment aws-auth; do
     fi
     if ! grep -qxF "MY_DASH_SECRET=stub-dash-value" <<< "${out}"; then
       fail "[${label}] MY_DASH_SECRET was not exported with the value from Vault"
+    fi
+    # The build command must not inherit a token the hook obtained; one the
+    # job already had is left as it was.
+    if [ "${token_source}" = "environment" ]; then
+      expected_token_after="exported:${dummy_token}"
+    else
+      expected_token_after="unset"
+    fi
+    if ! grep -qxF "VAULT_TOKEN_AFTER=${expected_token_after}" <<< "${out}"; then
+      fail "[${label}] VAULT_TOKEN after the hook is not '${expected_token_after%%:*}' as expected"
+    fi
+    if grep -q "^LEFTOVER=" <<< "${out}"; then
+      fail "[${label}] the hook left helper variables behind: $(grep "^LEFTOVER=" <<< "${out}" | tr '\n' ' ')"
     fi
     if [ "${trace}" = "xtrace" ]; then
       expected_xtrace="on"

@@ -12,6 +12,11 @@ fi
 
 set -euo pipefail
 
+# The token is only needed here. Put VAULT_TOKEN back as it was at the end, so
+# the build command does not inherit a token this hook obtained.
+_vault_secrets_token_was_set="${VAULT_TOKEN+x}"
+_vault_secrets_token_before="${VAULT_TOKEN-}"
+
 readonly default_image="vault"
 readonly default_tag="1.10.2"
 readonly image="${BUILDKITE_PLUGIN_VAULT_SECRETS_IMAGE:-${default_image}}:${BUILDKITE_PLUGIN_VAULT_SECRETS_TAG:-${default_tag}}"
@@ -62,6 +67,13 @@ while IFS='=' read -r name _ ; do
     load_secret_into_env "${export_name}" "${secret_base_path}" "${secret_key}"
   fi
 done < <(env | sort)
+
+if [ -n "${_vault_secrets_token_was_set}" ]; then
+  export VAULT_TOKEN="${_vault_secrets_token_before}"
+else
+  unset VAULT_TOKEN
+fi
+unset _vault_secrets_token_was_set _vault_secrets_token_before
 
 if [ -n "${_vault_secrets_xtrace}" ]; then
   set -x
