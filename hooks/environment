@@ -72,7 +72,7 @@ done < <(env | sort)
 if [ -n "${BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_VAULT_TOKEN:-}" ]; then
   : # The job asked for a secret as VAULT_TOKEN; keep it.
 elif [ -n "${_vault_secrets_token_was_set}" ]; then
-  export VAULT_TOKEN="${_vault_secrets_token_before}"
+  VAULT_TOKEN="${_vault_secrets_token_before}"
 else
   unset VAULT_TOKEN
 fi
