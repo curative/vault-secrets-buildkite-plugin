@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # basedir and image are set by hooks/environment, which sources this file
 
 SIGN_REQUEST_FILE_PATH="$basedir/lib/sign-request.py"
 SIGN_REQUEST_BOTOCORE_FILE_PATH="$basedir/lib/sign-request-botocore.py"
@@ -29,7 +30,7 @@ function vault_auth_aws() {
     auth_url="${auth_url}/${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_PATH:-"aws"}/login"
   fi
   if [ -n "${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_HEADER:-${VAULT_ADDR}}" ]; then
-    VAULT_IAM_SERVER_HEADER=$(echo ${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_HEADER:-${VAULT_ADDR}} | sed 's/.*:\/\///' | sed 's/:.*//' | sed 's/\/.*//')
+    VAULT_IAM_SERVER_HEADER=$(echo "${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_HEADER:-${VAULT_ADDR}}" | sed 's/.*:\/\///' | sed 's/:.*//' | sed 's/\/.*//')
   fi
   # Sign with the standard library and the AWS CLI's credentials, so the login
   # needs nothing from PyPI. If that fails for any reason (no AWS CLI v2, say),
@@ -39,9 +40,9 @@ function vault_auth_aws() {
     install_boto3
     signed_request=$(python3 "${SIGN_REQUEST_BOTOCORE_FILE_PATH}" "${VAULT_IAM_SERVER_HEADER}")
   fi
-  iam_request_url=$(echo $signed_request | jq -r .iam_request_url)
-  iam_request_body=$(echo $signed_request | jq -r .iam_request_body)
-  iam_request_headers=$(echo $signed_request | jq -r .iam_request_headers)
+  iam_request_url=$(echo "$signed_request" | jq -r .iam_request_url)
+  iam_request_body=$(echo "$signed_request" | jq -r .iam_request_body)
+  iam_request_headers=$(echo "$signed_request" | jq -r .iam_request_headers)
   data=$(cat <<EOF
 {
   "role":"${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_ROLE:-"buildkite"}",
@@ -52,12 +53,15 @@ function vault_auth_aws() {
 }
 EOF
 )
-  # Send the login request on stdin (`--data @-`): its signed headers carry the
-  # instance's AWS session token, and on curl's command line they would show up
-  # in `ps` output for as long as the login takes. printf is a shell builtin, so
-  # the request never reaches any command's argv.
-  response=$(printf '%s' "$data" | curl --request POST --fail-with-body --data @- "$auth_url")
-  export VAULT_TOKEN=$(echo $response | jq -r .auth.client_token)
+  # Send the login request on stdin (`--data-binary @-`, which sends it byte for
+  # byte): its signed headers carry the instance's AWS session token, and on
+  # curl's command line they would show up in `ps` output for as long as the
+  # login takes. printf is a shell builtin, so the request never reaches any
+  # command's argv.
+  response=$(printf '%s' "$data" | curl --request POST --fail-with-body --data-binary @- "$auth_url")
+  # A response with no token leaves VAULT_TOKEN empty, and the hook stops there.
+  VAULT_TOKEN=$(jq -r '.auth.client_token // empty' <<< "$response")
+  export VAULT_TOKEN
 }
 
 function strip_quotes() {
@@ -71,10 +75,9 @@ function get_secret_value() {
   echo -e "\033[31m" >&2
   # Pass VAULT_TOKEN by name only: `--env VAULT_TOKEN` with no value tells
   # docker to copy it from its own environment. The token never appears in
-  # docker's argv, so it stays out of `ps` output and logs (and out of `set -x`
-  # traces, which show only the name here). `--rm` removes the container, and
-  # the token in its config, as soon as `vault kv get` exits; vault's errors
-  # still reach the job log through docker's stderr.
+  # docker's argv, so it stays out of `ps` output and logs. `--rm` removes the
+  # container, and the token in its config, as soon as `vault kv get` exits;
+  # vault's errors still reach the job log through docker's stderr.
   export VAULT_TOKEN
   secrets=$(docker run \
       --rm \

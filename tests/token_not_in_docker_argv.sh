@@ -7,11 +7,13 @@
 #   copies it from its own environment;
 # - run the vault container with `--rm`, so its config (which holds the token)
 #   is gone as soon as it exits;
-# - send the AWS-signed login request to curl on stdin (`--data @-`), so the
-#   signed headers, which include the instance session token, never reach
+# - send the AWS-signed login request to curl on stdin (`--data-binary @-`), so
+#   the signed headers, which include the instance session token, never reach
 #   curl's argv;
-# - print neither the token nor the signed headers when the caller has
-#   `set -x` on, and leave `set -x` as it found it.
+# - print neither the token, the signed headers nor the secret values, even
+#   when the caller has `set -x` on, and leave `set -x` as it found it;
+# - stop the job with a clear message when a secret can't be read, or when the
+#   Vault login returns no token.
 #
 # Uses stub `docker`, `curl`, `pip3` and `python3` on PATH and dummy values; it
 # never talks to Vault, AWS or Docker. Needs bash and jq.
@@ -26,6 +28,8 @@ trap 'rm -rf "${work}"' EXIT
 dummy_token="dummy-token-not-a-real-secret-0123456789"
 # Stands in for the signed STS headers, which carry the instance session token.
 dummy_aws_headers="dummy-aws-signed-headers-not-a-real-secret-9876543210"
+# The secret values the docker stub answers `vault kv get` with.
+secret_values=("stub-secret-value" "stub-dash-value")
 failures=0
 
 fail() {
@@ -36,7 +40,8 @@ fail() {
 # Stub docker: record every argument on its own line, record for each
 # `docker run` whether it got the `--env VAULT_TOKEN` pair and `--rm`, and
 # whether VAULT_TOKEN reached docker through the environment, and answer
-# `vault kv get` with a fixed KV v2 payload.
+# `vault kv get` with a fixed KV v2 payload, or fail as vault would when
+# STUB_MODE=docker-fails.
 mkdir -p "${work}/bin" "${work}/aws-bin"
 cat > "${work}/bin/docker" <<'STUB'
 #!/usr/bin/env bash
@@ -70,6 +75,10 @@ if [ "${1:-}" = "run" ]; then
   else
     echo "env-token-missing" >> "${STUB_RUN_LOG}"
   fi
+  if [ "${STUB_MODE:-}" = "docker-fails" ]; then
+    echo "Error reading secret/test: permission denied" >&2
+    exit 2
+  fi
   echo '{"data":{"data":{"foo":"stub-secret-value","with-dash":"stub-dash-value"}}}'
 fi
 exit 0
@@ -78,7 +87,7 @@ STUB
 # Stubs for the AWS auth path (only on PATH for that case): pip3 does nothing,
 # the request signer returns the dummy headers, and curl records whether the
 # login body came on stdin with those headers in it, then answers with the
-# dummy token, as Vault would.
+# dummy token, as Vault would, or with no token when STUB_MODE=no-token.
 cat > "${work}/aws-bin/pip3" <<'STUB'
 #!/usr/bin/env bash
 exit 0
@@ -93,7 +102,7 @@ printf '%s\n' "$@" >> "${STUB_ARGV_LOG}"
 stdin="stdin-missing"
 prev=""
 for arg in "$@"; do
-  if [ "${prev}" = "--data" ] && [ "${arg}" = "@-" ]; then
+  if [ "${prev}" = "--data-binary" ] && [ "${arg}" = "@-" ]; then
     body="$(cat)"
     if [ "$(jq -r .iam_request_headers <<< "${body}")" = "${EXPECTED_AWS_HEADERS}" ]; then
       stdin="stdin-ok"
@@ -102,6 +111,10 @@ for arg in "$@"; do
   prev="${arg}"
 done
 echo "${stdin}" >> "${STUB_CURL_LOG}"
+if [ "${STUB_MODE:-}" = "no-token" ]; then
+  echo '{"auth":null}'
+  exit 0
+fi
 printf '{"auth":{"client_token":"%s"}}\n' "${EXPECTED_TOKEN}"
 STUB
 chmod +x "${work}/bin/docker" "${work}/aws-bin/pip3" "${work}/aws-bin/python3" "${work}/aws-bin/curl"
@@ -110,9 +123,10 @@ run_hook() {
   # Runs the environment hook in a subshell, the way the agent sources it, and
   # prints the secrets it exported and whether `set -x` was on afterwards. With
   # trace=xtrace the hook runs under `set -x`; its trace goes to hook.log with
-  # the rest of its output.
+  # the rest of its output. stub_mode makes a stub fail (see the stubs above).
   local token_source="$1"
   local trace="$2"
+  local stub_mode="${3:-}"
   (
     # Start from a clean slate, in case the test runs inside a job that already
     # uses this plugin.
@@ -123,6 +137,7 @@ run_hook() {
     export STUB_ARGV_LOG="${work}/argv.log"
     export STUB_RUN_LOG="${work}/run.log"
     export STUB_CURL_LOG="${work}/curl.log"
+    export STUB_MODE="${stub_mode}"
     export EXPECTED_TOKEN="${dummy_token}"
     export EXPECTED_AWS_HEADERS="${dummy_aws_headers}"
     export BUILDKITE_JOB_ID="test-job"
@@ -154,12 +169,35 @@ run_hook() {
   )
 }
 
+reset_logs() {
+  : > "${work}/argv.log"
+  : > "${work}/run.log"
+  : > "${work}/curl.log"
+  : > "${work}/hook.log"
+}
+
+check_no_leaks() {
+  local label="$1" value_name value
+  for value_name in dummy_token dummy_aws_headers; do
+    value="${!value_name}"
+    if grep -qF -- "${value}" "${work}/argv.log"; then
+      fail "[${label}] ${value_name} appears in a command's argv"
+    fi
+    if grep -qF -- "${value}" "${work}/hook.log"; then
+      fail "[${label}] ${value_name} appears in the hook's output"
+    fi
+  done
+  for value in "${secret_values[@]}"; do
+    if grep -qF -- "${value}" "${work}/hook.log"; then
+      fail "[${label}] the secret value '${value}' appears in the hook's output"
+    fi
+  done
+}
+
 for token_source in plugin-option environment aws-auth; do
   for trace in plain xtrace; do
     label="${token_source}, ${trace}"
-    : > "${work}/argv.log"
-    : > "${work}/run.log"
-    : > "${work}/curl.log"
+    reset_logs
     failures_before="${failures}"
     # Not inside `if`: bash ignores `set -e` in a condition, even after the hook
     # turns it on, so a failing command in the hook would go unnoticed.
@@ -173,15 +211,7 @@ for token_source in plugin-option environment aws-auth; do
       continue
     fi
 
-    for value_name in dummy_token dummy_aws_headers; do
-      value="${!value_name}"
-      if grep -qF -- "${value}" "${work}/argv.log"; then
-        fail "[${label}] ${value_name} appears in a command's argv"
-      fi
-      if grep -qF -- "${value}" "${work}/hook.log"; then
-        fail "[${label}] ${value_name} appears in the hook's output"
-      fi
-    done
+    check_no_leaks "${label}"
     # Two secrets, so two `docker run` calls, each needing all three records.
     if [ "$(grep -cx "pair-ok" "${work}/run.log")" -ne 2 ] || grep -qx "pair-missing" "${work}/run.log"; then
       fail "[${label}] not every docker run got a bare '--env VAULT_TOKEN'"
@@ -194,7 +224,7 @@ for token_source in plugin-option environment aws-auth; do
     fi
     if [ "${token_source}" = "aws-auth" ]; then
       if [ "$(grep -cx "stdin-ok" "${work}/curl.log")" -ne 1 ] || grep -qx "stdin-missing" "${work}/curl.log"; then
-        fail "[${label}] the AWS login request did not reach curl on stdin via '--data @-'"
+        fail "[${label}] the AWS login request did not reach curl on stdin via '--data-binary @-'"
       fi
     fi
     if ! grep -qxF "MY_SECRET=stub-secret-value" <<< "${out}"; then
@@ -212,10 +242,51 @@ for token_source in plugin-option environment aws-auth; do
       fail "[${label}] the hook did not leave set -x ${expected_xtrace}"
     fi
     if [ "${failures}" -eq "${failures_before}" ]; then
-      echo "ok: [${label}] token and AWS login kept out of argv and output, secrets loaded"
+      echo "ok: [${label}] token, AWS login and secrets kept out of argv and output, secrets loaded"
     fi
   done
 done
+
+# A secret that can't be read stops the job, naming the path.
+label="plugin-option, secret read fails"
+reset_logs
+failures_before="${failures}"
+set +e
+run_hook plugin-option xtrace docker-fails > /dev/null
+hook_status=$?
+set -e
+if [ "${hook_status}" -ne 1 ]; then
+  fail "[${label}] the environment hook exited ${hook_status}, not 1"
+fi
+if ! grep -qF "Could not read 'secret/test' from Vault" "${work}/hook.log"; then
+  fail "[${label}] the hook did not say which secret it could not read"
+fi
+check_no_leaks "${label}"
+if [ "${failures}" -eq "${failures_before}" ]; then
+  echo "ok: [${label}] the hook stopped and named the path"
+fi
+
+# A Vault login that returns no token stops the job before any secret is read.
+label="aws-auth, login returns no token"
+reset_logs
+failures_before="${failures}"
+set +e
+run_hook aws-auth xtrace no-token > /dev/null
+hook_status=$?
+set -e
+if [ "${hook_status}" -ne 1 ]; then
+  fail "[${label}] the environment hook exited ${hook_status}, not 1"
+fi
+if ! grep -qF "Could not find 'VAULT_TOKEN' in the environment!" "${work}/hook.log"; then
+  fail "[${label}] the hook did not say it has no Vault token"
+fi
+if [ -s "${work}/run.log" ]; then
+  fail "[${label}] the hook ran docker without a Vault token"
+fi
+check_no_leaks "${label}"
+if [ "${failures}" -eq "${failures_before}" ]; then
+  echo "ok: [${label}] the hook stopped before running docker"
+fi
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} check(s) failed"
