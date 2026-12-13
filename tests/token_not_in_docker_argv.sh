@@ -134,6 +134,10 @@ run_hook() {
       plugin-option) export BUILDKITE_PLUGIN_VAULT_SECRETS_TOKEN="${dummy_token}" ;;
       environment) export VAULT_TOKEN="${dummy_token}" ;;
       aws-auth) export PATH="${work}/aws-bin:${PATH}" ;;
+      mapped)
+        export BUILDKITE_PLUGIN_VAULT_SECRETS_TOKEN="${dummy_token}"
+        export BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_VAULT_TOKEN="secret/test/foo"
+        ;;
     esac
     flags_after=""
     {
@@ -239,6 +243,14 @@ for token_source in plugin-option environment aws-auth; do
     fi
   done
 done
+
+# A job that maps a secret to VAULT_TOKEN gets that secret, not the login token
+# and not nothing.
+if grep -qxF "VAULT_TOKEN_AFTER=exported:stub-secret-value" <<< "$(run_hook mapped plain)"; then
+  echo "ok: [env.VAULT_TOKEN mapping] the mapped secret is kept as VAULT_TOKEN"
+else
+  fail "[env.VAULT_TOKEN mapping] VAULT_TOKEN after the hook is not the mapped secret"
+fi
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} check(s) failed"

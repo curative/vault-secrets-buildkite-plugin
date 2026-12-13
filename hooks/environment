@@ -13,7 +13,8 @@ fi
 set -euo pipefail
 
 # The token is only needed here. Put VAULT_TOKEN back as it was at the end, so
-# the build command does not inherit a token this hook obtained.
+# the build command does not inherit a token this hook obtained, unless the
+# job maps a secret to VAULT_TOKEN itself.
 _vault_secrets_token_was_set="${VAULT_TOKEN+x}"
 _vault_secrets_token_before="${VAULT_TOKEN-}"
 
@@ -68,7 +69,9 @@ while IFS='=' read -r name _ ; do
   fi
 done < <(env | sort)
 
-if [ -n "${_vault_secrets_token_was_set}" ]; then
+if [ -n "${BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_VAULT_TOKEN:-}" ]; then
+  : # The job asked for a secret as VAULT_TOKEN; keep it.
+elif [ -n "${_vault_secrets_token_was_set}" ]; then
   export VAULT_TOKEN="${_vault_secrets_token_before}"
 else
   unset VAULT_TOKEN
