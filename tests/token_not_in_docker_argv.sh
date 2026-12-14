@@ -10,6 +10,8 @@
 # - send the AWS-signed login request to curl on stdin (`--data-binary @-`), so
 #   the signed headers, which include the instance session token, never reach
 #   curl's argv;
+# - leave VAULT_TOKEN as it was before the hook ran, unless the job sets
+#   export-token: true or maps a secret to VAULT_TOKEN;
 # - print neither the token, the signed headers nor the secret values, even
 #   when the caller has `set -x` on, and leave `set -x` as it found it;
 # - stop the job with a clear message when a secret can't be read, or when the
@@ -30,6 +32,8 @@ dummy_token="dummy-token-not-a-real-secret-0123456789"
 dummy_aws_headers="dummy-aws-signed-headers-not-a-real-secret-9876543210"
 # The secret values the docker stub answers `vault kv get` with.
 secret_values=("stub-secret-value" "stub-dash-value")
+# A token the job already had before the hook ran.
+caller_token="caller-token-not-a-real-secret"
 failures=0
 
 fail() {
@@ -148,7 +152,15 @@ run_hook() {
     case "${token_source}" in
       plugin-option) export BUILDKITE_PLUGIN_VAULT_SECRETS_TOKEN="${dummy_token}" ;;
       environment) export VAULT_TOKEN="${dummy_token}" ;;
+      environment-and-option)
+        export VAULT_TOKEN="${caller_token}"
+        export BUILDKITE_PLUGIN_VAULT_SECRETS_TOKEN="${dummy_token}"
+        ;;
       aws-auth) export PATH="${work}/aws-bin:${PATH}" ;;
+      aws-auth-export-*)
+        export PATH="${work}/aws-bin:${PATH}"
+        export BUILDKITE_PLUGIN_VAULT_SECRETS_EXPORT_TOKEN="${token_source#aws-auth-export-}"
+        ;;
       mapped)
         export BUILDKITE_PLUGIN_VAULT_SECRETS_TOKEN="${dummy_token}"
         export BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_VAULT_TOKEN="secret/test/foo"
@@ -208,7 +220,7 @@ check_no_leaks() {
   done
 }
 
-for token_source in plugin-option environment aws-auth; do
+for token_source in plugin-option environment environment-and-option aws-auth aws-auth-export-true aws-auth-export-false; do
   for trace in plain xtrace; do
     label="${token_source}, ${trace}"
     reset_logs
@@ -236,7 +248,7 @@ for token_source in plugin-option environment aws-auth; do
     if [ "$(grep -cx "env-token-present" "${work}/run.log")" -ne 2 ] || grep -qx "env-token-missing" "${work}/run.log"; then
       fail "[${label}] not every docker run got VAULT_TOKEN from its environment"
     fi
-    if [ "${token_source}" = "aws-auth" ]; then
+    if [[ "${token_source}" == aws-auth* ]]; then
       if [ "$(grep -cx "stdin-ok" "${work}/curl.log")" -ne 1 ] || grep -qx "stdin-missing" "${work}/curl.log"; then
         fail "[${label}] the AWS login request did not reach curl on stdin via '--data-binary @-'"
       fi
@@ -247,10 +259,12 @@ for token_source in plugin-option environment aws-auth; do
     if ! grep -qxF "MY_DASH_SECRET=stub-dash-value" <<< "${out}"; then
       fail "[${label}] MY_DASH_SECRET was not exported with the value from Vault"
     fi
-    # The build command must not inherit a token the hook obtained; one the
-    # job already had is left as it was.
-    if [ "${token_source}" = "environment" ]; then
+    # The build command must not inherit a token the hook obtained, unless the
+    # job sets export-token: true; one the job already had is left as it was.
+    if [ "${token_source}" = "environment" ] || [ "${token_source}" = "aws-auth-export-true" ]; then
       expected_token_after="exported:${dummy_token}"
+    elif [ "${token_source}" = "environment-and-option" ]; then
+      expected_token_after="exported:${caller_token}"
     else
       expected_token_after="unset"
     fi

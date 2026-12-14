@@ -41,6 +41,9 @@ steps:
             MY_SECRET: secret/foo # where foo is the secret key
             MY_OTHER_SECRET: secret/path/foo # Where secret/path is the vault path to the secret and foo is the secret key
 ```
+
+The build command does not receive the Vault token the plugin used: after loading the secrets, `VAULT_TOKEN` goes back to what it was before the plugin ran, or is removed. Set `export-token: true` when the command needs the token.
+
 ## Developing
 
 ### Test
@@ -50,7 +53,7 @@ BUILDKITE_PLUGIN_VAULT_ENV_SECRETS_ENV_FOO1=secrets/buildkite/test/foo1 BUILDKIT
 ```
 
 ### Token handling check
-`tests/token_not_in_docker_argv.sh` runs the environment hook against stub `docker` and `curl` commands with dummy values, for the `token` option, an inherited `VAULT_TOKEN` and the AWS auth path, each with and without `set -x`. It checks that the token is passed to `docker run` as a bare `--env VAULT_TOKEN` (copied from docker's environment), that every `docker run` uses `--rm` so no stopped container keeps the token in its config, and that the signed AWS login request reaches `curl` on stdin (`--data-binary @-`). Neither the token nor the signed headers may appear in any command's argv, where they would show up in `ps` output and logs, and neither they nor the secret values may appear in the hook's output, even under `set -x`; the hook must leave `set -x` as it found it. Two more cases check that a failed secret read and a Vault login with no token each stop the job with a clear message. It needs only bash and jq, and runs in GitHub Actions on every pull request. `python3 -m unittest discover -s tests` covers the AWS login signing, and `shellcheck hooks/environment lib/shared.sh tests/*.sh` should exit 0.
+`tests/token_not_in_docker_argv.sh` runs the environment hook against stub `docker` and `curl` commands with dummy values, for the `token` option, an inherited `VAULT_TOKEN` and the AWS auth path, each with and without `set -x`. It checks that the token is passed to `docker run` as a bare `--env VAULT_TOKEN` (copied from docker's environment), that every `docker run` uses `--rm` so no stopped container keeps the token in its config, and that the signed AWS login request reaches `curl` on stdin (`--data-binary @-`). Neither the token nor the signed headers may appear in any command's argv, where they would show up in `ps` output and logs, and neither they nor the secret values may appear in the hook's output, even under `set -x`; the hook must leave `set -x` as it found it. It also checks that `VAULT_TOKEN` is back to what it was before the hook ran, unless `export-token: true` is set. Two more cases check that a failed secret read and a Vault login with no token each stop the job with a clear message. It needs only bash and jq, and runs in GitHub Actions on every pull request. `python3 -m unittest discover -s tests` covers the AWS login signing, and `shellcheck hooks/environment lib/shared.sh tests/*.sh` should exit 0.
 
 ```shell
 ./tests/token_not_in_docker_argv.sh
