@@ -49,7 +49,7 @@ basedir="$( cd "$( dirname "${_source}" )" && cd .. && pwd )"
 
 if [ -z "${VAULT_TOKEN:-}" ]; then
   if [ -n "${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_METHOD:-"aws"}" ]; then
-    vault_auth_${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_METHOD:-"aws"}
+    "vault_auth_${BUILDKITE_PLUGIN_VAULT_SECRETS_AUTH_METHOD:-aws}"
   fi
   if [ -z "${VAULT_TOKEN:-}" ]; then
     echo "--- :skull_and_crossbones: Could not find 'VAULT_TOKEN' in the environment!"
@@ -61,7 +61,7 @@ fi
 # parse env items
 while IFS='=' read -r name _ ; do
   if [[ $name =~ ^(BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_) ]] ; then
-    export_name=$(echo "${name}" | sed 's/^BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_//')
+    export_name="${name#BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_}"
     secret_path="$(strip_quotes "${!name}")"
     secret_base_path="$(dirname "$secret_path")"
     secret_key="$(basename "$secret_path")"

@@ -50,10 +50,11 @@ BUILDKITE_PLUGIN_VAULT_ENV_SECRETS_ENV_FOO1=secrets/buildkite/test/foo1 BUILDKIT
 ```
 
 ### Token handling check
-`tests/token_not_in_docker_argv.sh` runs the environment hook against stub `docker` and `curl` commands with dummy values, for the `token` option, an inherited `VAULT_TOKEN` and the AWS auth path, each with and without `set -x`. It checks that the token is passed to `docker run` as a bare `--env VAULT_TOKEN` (copied from docker's environment), that every `docker run` uses `--rm` so no stopped container keeps the token in its config, and that the signed AWS login request reaches `curl` on stdin (`--data @-`). Neither the token nor the signed headers may appear in any command's argv, where they would show up in `ps` output and logs, or in the hook's output, even under `set -x`, and the hook must leave `set -x` as it found it. It needs only bash and jq, and runs in GitHub Actions on every pull request.
+`tests/token_not_in_docker_argv.sh` runs the environment hook against stub `docker` and `curl` commands with dummy values, for the `token` option, an inherited `VAULT_TOKEN` and the AWS auth path, each with and without `set -x`. It checks that the token is passed to `docker run` as a bare `--env VAULT_TOKEN` (copied from docker's environment), that every `docker run` uses `--rm` so no stopped container keeps the token in its config, and that the signed AWS login request reaches `curl` on stdin (`--data-binary @-`). Neither the token nor the signed headers may appear in any command's argv, where they would show up in `ps` output and logs, and neither they nor the secret values may appear in the hook's output, even under `set -x`; the hook must leave `set -x` as it found it. Two more cases check that a failed secret read and a Vault login with no token each stop the job with a clear message. It needs only bash and jq, and runs in GitHub Actions on every pull request. `python3 -m unittest discover -s tests` covers the AWS login signing, and `shellcheck hooks/environment lib/shared.sh tests/*.sh` should exit 0.
 
 ```shell
 ./tests/token_not_in_docker_argv.sh
+python3 -m unittest discover -s tests
 ```
 
 ## TODO

@@ -34,6 +34,7 @@ echo '{"Version": 1, "AccessKeyId": "AKIDEXAMPLE", "SecretAccessKey": "secret", 
 """,
     "curl": """#!/bin/bash
 echo "$*" >> "$STUB_LOG.curl"
+cat >> "$STUB_LOG.curl"
 echo '{"auth": {"client_token": "s.from-vault"}}'
 """,
     "pip3": """#!/bin/bash
