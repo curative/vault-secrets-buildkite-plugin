@@ -18,6 +18,9 @@ configuration:
     token:
       type: string
       description: The `vault` token that will be used to fetch secrets. (corresponds to 'VAULT_TOKEN')
+    export-token:
+      type: boolean
+      description: Leave the Vault token in the environment for the build command. Defaults to false, which restores or removes VAULT_TOKEN after the secrets are loaded, unless a secret is mapped to VAULT_TOKEN in env, which is always kept.
     auth:
       description: An object map of auth metadata to authenticate with vault and fetch a vault token
       type: object
