@@ -2,6 +2,9 @@ version: "3.6"
 services:
   lint:
     image: buildkite/plugin-linter
-    command: ['--id', 'vj396/vault-secrets']
+    command: ['--id', 'curative/vault-secrets']
     volumes:
       - ".:/plugin:ro"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
