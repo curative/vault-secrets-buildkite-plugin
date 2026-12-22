@@ -13,7 +13,7 @@ Add the following to your `pipeline.yml`:
 steps:
   - command: ls
     plugins:
-      - vj396/vault-secrets#v0.1.0:
+      - curative/vault-secrets#v0.3.6:
           image: 'vault' # optional. Defaults to https://hub.docker.com/_/vault
           tag: "1.10.2" # optional. Defaults to 1.10.2
           address: "http://vault-server:8200" # optional. plugin will error when VAULT_ADDR is also not in env.
@@ -28,7 +28,7 @@ steps:
 steps:
   - command: ls
     plugins:
-      - vj396/vault-secrets#v0.1.0:
+      - curative/vault-secrets#v0.3.6:
           image: 'vault' # optional. Defaults to https://hub.docker.com/_/vault
           tag: "1.10.2" # optional. Defaults to 1.10.2
           address: "http://vault-server:8200" # optional. plugin will error when VAULT_ADDR is also not in env.
