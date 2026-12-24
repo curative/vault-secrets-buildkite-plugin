@@ -1,7 +1,7 @@
-"""vault_auth_aws in lib/shared.sh signs without pip, and falls back to botocore.
+"""vault_auth_aws in lib/shared.sh signs without pip, and stops the job when it can't.
 
 Runs the shell function under set -euo pipefail with stub aws, curl and pip3,
-and a stub botocore signer, so it needs no network, AWS or botocore.
+so it needs no network or AWS.
 
 Run: python3 -m unittest discover -s tests
 """
@@ -19,16 +19,23 @@ BASH = shutil.which("bash")
 JQ = shutil.which("jq")
 # The only real tools the hook's login may run, linked into the stub dir so
 # PATH holds nothing else: an unusable stub fails the test, it can't fall
-# through to a real curl or pip3. flock is optional, as in the hook.
+# through to a real curl or pip3.
 REAL_TOOLS = {"python3": sys.executable, "jq": JQ}
-REAL_TOOLS.update((name, shutil.which(name)) for name in ("cat", "sed", "touch", "flock"))
+REAL_TOOLS.update((name, shutil.which(name)) for name in ("cat", "sed", "wc"))
 
 STUBS = {
     "aws": """#!/bin/bash
+if [ "$1" = "--version" ]; then
+  echo "aws-cli/${AWS_STUB_VERSION} Python/3.11.6 Linux/6.1.0 exe/x86_64"
+  exit 0
+fi
 echo "$*" >> "$STUB_LOG.aws"
 case "${AWS_STUB:-}" in
-  fail) echo "Unable to locate credentials" >&2; exit 253 ;;
+  no-credentials) echo "Unable to retrieve credentials: no credentials found" >&2; exit 253 ;;
+  too-old) echo "argument subcommand: Invalid choice" >&2; exit 252 ;;
+  error) echo "Error when retrieving credentials" >&2; exit 255 ;;
   garbage) echo "not json"; exit 0 ;;
+  once) [ "$(wc -l < "$STUB_LOG.aws")" -gt 1 ] || exit 255 ;;
 esac
 echo '{"Version": 1, "AccessKeyId": "AKIDEXAMPLE", "SecretAccessKey": "secret", "SessionToken": "token"}'
 """,
@@ -39,9 +46,6 @@ echo '{"auth": {"client_token": "s.from-vault"}}'
 """,
     "pip3": """#!/bin/bash
 echo "$*" >> "$STUB_LOG.pip3"
-""",
-    "sign-request-botocore.py": """import json
-print(json.dumps({"iam_request_url": "botocore", "iam_request_body": "botocore", "iam_request_headers": "botocore"}))
 """,
 }
 
@@ -62,19 +66,20 @@ class VaultAuthAws(unittest.TestCase):
             if target:
                 os.symlink(target, os.path.join(self.stubs, name))
 
-    def run_auth(self, aws_stub=""):
-        """Run vault_auth_aws with the real lib/sign-request.py and the stub
-        botocore signer. Each run logs stub calls under its own prefix."""
-        self.log = os.path.join(self.dir, "log-" + (aws_stub or "ok"))
+    def run_auth(self, aws_stub="", version="2.31.3"):
+        """Run vault_auth_aws with the real lib/sign-request.py. Each run logs
+        stub calls under its own prefix."""
+        self.log = os.path.join(self.dir, "log-%s-%s" % (aws_stub or "ok", version))
         script = ('set -euo pipefail; basedir="$1"; . "$basedir/lib/shared.sh"; '
-                  'SIGN_REQUEST_BOTOCORE_FILE_PATH="$2"; vault_auth_aws; echo "$VAULT_TOKEN"')
+                  'vault_auth_aws; echo "$VAULT_TOKEN"')
         return subprocess.run(
-            [BASH, "-c", script, "bash", PLUGIN, os.path.join(self.stubs, "sign-request-botocore.py")],
+            [BASH, "-c", script, "bash", PLUGIN],
             env={
                 "PATH": self.stubs,
                 "HOME": self.dir,
                 "STUB_LOG": self.log,
                 "AWS_STUB": aws_stub,
+                "AWS_STUB_VERSION": version,
                 "VAULT_ADDR": "https://vault.example.com",
             },
             capture_output=True,
@@ -96,17 +101,41 @@ class VaultAuthAws(unittest.TestCase):
         self.assertIn("--no-cli-auto-prompt", self.calls("aws"))
         self.assertEqual(self.calls("pip3"), "")
         self.assertIn("https://vault.example.com/v1/auth/aws/login", self.calls("curl"))
-        self.assertNotIn("botocore", self.calls("curl"))
 
-    def test_falls_back_to_botocore_when_the_cli_fails(self):
-        for aws_stub in ("fail", "garbage"):
+    def assert_stops(self, result, cause, tries):
+        """The job stops before the Vault login, says why, and installs nothing."""
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(cause, result.stderr)
+        self.assertIn(":skull_and_crossbones: Could not sign the Vault login", result.stderr)
+        self.assertEqual(self.calls("aws").count("export-credentials"), tries)
+        self.assertEqual(self.calls("pip3"), "")
+        self.assertEqual(self.calls("curl"), "")
+
+    def test_stops_after_three_tries_when_the_cli_gives_no_credentials(self):
+        for aws_stub, cause in (
+            ("no-credentials", "the AWS CLI found no AWS credentials, after 3 tries"),
+            ("error", "the AWS CLI could not export its credentials (exit 255), after 3 tries"),
+            ("garbage", "the AWS CLI's credentials could not be read (JSONDecodeError), after 3 tries"),
+        ):
             with self.subTest(aws_stub=aws_stub):
-                result = self.run_auth(aws_stub)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "s.from-vault\n")
-                self.assertIn(":warning:", result.stderr)
-                self.assertRegex(self.calls("pip3"), r"^install boto3")
-                self.assertIn('"iam_request_headers": "botocore"', self.calls("curl"))
+                self.assert_stops(self.run_auth(aws_stub), cause, tries=3)
+
+    def test_stops_at_once_when_the_cli_is_too_old(self):
+        for version in ("1.33.13", "2.8.13"):
+            with self.subTest(version=version):
+                result = self.run_auth("too-old", version)
+                self.assert_stops(result, "the AWS CLI on this agent is %s; v2.9 or later is needed" % version, tries=1)
+
+    def test_stops_at_once_when_the_cli_is_missing(self):
+        os.remove(os.path.join(self.stubs, "aws"))
+        self.assert_stops(self.run_auth(), "the AWS CLI is not installed on this agent", tries=0)
+
+    def test_signs_when_a_later_try_works(self):
+        result = self.run_auth("once")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "s.from-vault\n")
+        self.assertEqual(self.calls("aws").count("export-credentials"), 2)
 
 
 if __name__ == "__main__":
