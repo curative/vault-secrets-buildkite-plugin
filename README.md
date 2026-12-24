@@ -44,6 +44,8 @@ steps:
 
 The build command does not receive the Vault token the plugin used: after loading the secrets, `VAULT_TOKEN` goes back to what it was before the plugin ran, or is removed. Two things keep it: `export-token: true`, or a secret mapped to `VAULT_TOKEN` in `env`.
 
+With `auth`, the plugin signs the Vault login with the credentials of the AWS CLI on the agent, which must be v2.9 or later. It installs nothing. If the CLI gives no credentials after three tries, or is missing or too old, the job stops with a message that says which.
+
 ## Developing
 
 ### Test

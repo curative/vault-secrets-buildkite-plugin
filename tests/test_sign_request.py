@@ -1,8 +1,8 @@
-"""lib/sign-request.py must build the request lib/sign-request-botocore.py builds.
+"""lib/sign-request.py must build the request botocore builds.
 
-The expected values came from sign-request-botocore.py with botocore 1.33.13,
-the version the hook installs, given the same credentials and a clock frozen at
-2026-12-07T19:30:00Z. They differ only in User-Agent, which isn't signed.
+The expected values came from botocore 1.33.13, given the same credentials and
+a clock frozen at 2026-12-07T19:30:00Z. They differ only in User-Agent, which
+isn't signed.
 
 Run: python3 -m unittest discover -s tests
 """
