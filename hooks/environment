@@ -19,7 +19,7 @@ _vault_secrets_token_was_set="${VAULT_TOKEN+x}"
 _vault_secrets_token_before="${VAULT_TOKEN-}"
 
 readonly default_image="vault"
-readonly default_tag="1.10.2"
+readonly default_tag="1.13.3"
 readonly image="${BUILDKITE_PLUGIN_VAULT_SECRETS_IMAGE:-${default_image}}:${BUILDKITE_PLUGIN_VAULT_SECRETS_TAG:-${default_tag}}"
 
 # Resolve Vault address
