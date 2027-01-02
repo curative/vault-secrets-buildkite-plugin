@@ -15,7 +15,9 @@
 # - print neither the token, the signed headers nor the secret values, even
 #   when the caller has `set -x` on, and leave `set -x` as it found it;
 # - stop the job with a clear message when a secret can't be read, or when the
-#   Vault login returns no token.
+#   Vault login returns no token;
+# - read secret mappings from the step's variables, so a value with several
+#   lines stays one value.
 #
 # Uses stub `docker`, `curl`, `pip3` and `python3` on PATH and dummy values; it
 # never talks to Vault, AWS or Docker. Needs bash and jq.
@@ -294,6 +296,29 @@ if grep -qxF "VAULT_TOKEN_AFTER=exported:stub-secret-value" <<< "$(run_hook mapp
   echo "ok: [env.VAULT_TOKEN mapping] the mapped secret is kept as VAULT_TOKEN"
 else
   fail "[env.VAULT_TOKEN mapping] VAULT_TOKEN after the hook is not the mapped secret"
+fi
+
+# Another variable's value with several lines stays one value: its later lines
+# are not read as mappings.
+label="plugin-option, value with several lines"
+reset_logs
+failures_before="${failures}"
+set +e
+out="$(NOTE=$'first line\nBUILDKITE_PLUGIN_VAULT_SECRETS_ENV_EXTRA=secret/test/foo' run_hook plugin-option plain)"
+hook_status=$?
+set -e
+if [ "${hook_status}" -ne 0 ]; then
+  fail "[${label}] the environment hook exited ${hook_status}, not 0"
+fi
+if ! grep -qxF "MY_SECRET=stub-secret-value" <<< "${out}" ||
+  ! grep -qxF "MY_DASH_SECRET=stub-dash-value" <<< "${out}"; then
+  fail "[${label}] not both mapped secrets were loaded"
+fi
+if [ "$(grep -cx "run" "${work}/argv.log")" -ne 2 ]; then
+  fail "[${label}] the hook did not run docker exactly twice"
+fi
+if [ "${failures}" -eq "${failures_before}" ]; then
+  echo "ok: [${label}] only the step's own mappings were read"
 fi
 
 # A secret that can't be read stops the job, naming the path.
