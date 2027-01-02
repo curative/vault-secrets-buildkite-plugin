@@ -59,15 +59,13 @@ fi
 
 # main logic
 # parse env items
-while IFS='=' read -r name _ ; do
-  if [[ $name =~ ^(BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_) ]] ; then
-    export_name="${name#BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_}"
-    secret_path="$(strip_quotes "${!name}")"
-    secret_base_path="$(dirname "$secret_path")"
-    secret_key="$(basename "$secret_path")"
-    load_secret_into_env "${export_name}" "${secret_base_path}" "${secret_key}"
-  fi
-done < <(env | sort)
+for name in "${!BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_@}"; do
+  export_name="${name#BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_}"
+  secret_path="$(strip_quotes "${!name}")"
+  secret_base_path="$(dirname "$secret_path")"
+  secret_key="$(basename "$secret_path")"
+  load_secret_into_env "${export_name}" "${secret_base_path}" "${secret_key}"
+done
 
 if [ -n "${BUILDKITE_PLUGIN_VAULT_SECRETS_ENV_VAULT_TOKEN:-}" ] || [ "${BUILDKITE_PLUGIN_VAULT_SECRETS_EXPORT_TOKEN:-false}" = "true" ]; then
   : # The job asked for VAULT_TOKEN, as a secret or as this hook's token; keep it.
